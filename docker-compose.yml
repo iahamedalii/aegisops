@@ -100,8 +100,8 @@ services:
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     container_name: aegisops-backend
     restart: unless-stopped
     env_file:
@@ -116,6 +116,8 @@ services:
       OPS_MCP_URL: http://ops-mcp-server:8002/mcp
     ports:
       - "${BACKEND_HOST_PORT:-8000}:8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -138,7 +140,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 15s
 
 volumes:
   postgres_data:

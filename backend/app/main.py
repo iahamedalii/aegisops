@@ -14,6 +14,7 @@ from app.clients.postgres import PostgresClient
 from app.clients.redis_client import RedisClient
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
+from app.orchestrator.graph import AegisOrchestrator
 
 # Psycopg async requires SelectorEventLoop on Windows hosts.
 if sys.platform == "win32":
@@ -43,13 +44,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ],
             timeout_seconds=cfg.ollama_timeout_seconds,
         )
+        orchestrator = AegisOrchestrator(
+            settings=cfg,
+            use_postgres_checkpointer=(cfg.app_env != "test"),
+        )
 
         await postgres.start()
+        try:
+            await orchestrator.start()
+        except Exception as exc:
+            logger.warning("orchestrator_startup_deferred", error=str(exc))
 
         app.state.settings = cfg
         app.state.postgres = postgres
         app.state.redis = redis
         app.state.ollama = ollama
+        app.state.orchestrator = orchestrator
 
         logger.info(
             "aegisops_backend_started",
@@ -59,10 +69,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             llm_provider=cfg.llm_provider,
             chat_model=cfg.ollama_chat_model,
             embed_model=cfg.ollama_embed_model,
+            rag_mcp_url=cfg.rag_mcp_url,
+            ops_mcp_url=cfg.ops_mcp_url,
         )
         try:
             yield
         finally:
+            await orchestrator.close()
             await ollama.close()
             await redis.close()
             await postgres.close()

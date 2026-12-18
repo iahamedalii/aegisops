@@ -51,6 +51,15 @@ class Settings(BaseSettings):
     ollama_coding_model: str = Field(default="qwen3:8b")
     ollama_embed_model: str = Field(default="nomic-embed-text")
     ollama_timeout_seconds: float = Field(default=5.0, gt=0.1, le=60.0)
+    ollama_inference_timeout_seconds: float = Field(default=120.0, gt=1.0, le=600.0)
+
+    # MCP Servers
+    rag_mcp_url: str = Field(default="http://localhost:8001/mcp")
+    ops_mcp_url: str = Field(default="http://localhost:8002/mcp")
+
+    # Multi-Agent Orchestrator
+    orchestrator_max_steps: int = Field(default=8, ge=2, le=20)
+    orchestrator_max_retries: int = Field(default=2, ge=0, le=5)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
