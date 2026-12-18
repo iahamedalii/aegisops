@@ -4,10 +4,11 @@ from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+
 from app.core.config import Settings, get_settings
 from app.main import create_app
 from app.schemas.health import DependencyCheck
-from httpx import ASGITransport, AsyncClient
 
 
 class StubHealthClient:

@@ -1,10 +1,11 @@
 """Phase 1 unit tests for health probes, runtime metadata, config, and Ollama matching."""
 
 import pytest
+from httpx import AsyncClient
+
 from app.clients.ollama_client import OllamaClient
 from app.core.config import Settings
 from app.schemas.health import DependencyCheck
-from httpx import AsyncClient
 
 
 @pytest.mark.asyncio
