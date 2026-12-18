@@ -71,6 +71,33 @@ services:
       retries: 5
       start_period: 10s
 
+  ops-mcp-server:
+    build:
+      context: ./mcp_servers/ops_mcp_server
+      dockerfile: Dockerfile
+    container_name: aegisops-ops-mcp
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      OPS_WORKSPACE_DIR: /workspace
+    ports:
+      - "${OPS_MCP_HOST_PORT:-8002}:8002"
+    volumes:
+      - ./workspace:/workspace
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   backend:
     build:
       context: ./backend
@@ -86,6 +113,7 @@ services:
       REDIS_PORT: 6379
       OLLAMA_BASE_URL: ${DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       RAG_MCP_URL: http://rag-mcp-server:8001/mcp
+      OPS_MCP_URL: http://ops-mcp-server:8002/mcp
     ports:
       - "${BACKEND_HOST_PORT:-8000}:8000"
     extra_hosts:
@@ -96,6 +124,8 @@ services:
       redis:
         condition: service_healthy
       rag-mcp-server:
+        condition: service_healthy
+      ops-mcp-server:
         condition: service_healthy
     healthcheck:
       test:

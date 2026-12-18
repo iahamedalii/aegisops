@@ -1,0 +1,12 @@
+service: checkout-api
+version: 4.18.0
+server:
+  host: 0.0.0.0
+  port: 8080
+  uvicorn_keep_alive_seconds: 5
+  alb_idle_timeout_seconds: 60
+payment_client:
+  max_retries: 5
+  base_delay_seconds: 0.2
+  max_delay_seconds: 2.0
+  timeout_seconds: 4.0

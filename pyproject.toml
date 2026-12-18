@@ -1,6 +1,11 @@
 [tool.pytest.ini_options]
-pythonpath = ["backend", "mcp_servers/rag_mcp_server"]
-testpaths = ["backend/tests", "mcp_servers/rag_mcp_server/tests"]
+pythonpath = ["backend", "mcp_servers/rag_mcp_server", "mcp_servers/ops_mcp_server", "sandbox"]
+testpaths = [
+    "backend/tests",
+    "mcp_servers/rag_mcp_server/tests",
+    "mcp_servers/ops_mcp_server/tests",
+    "sandbox/tests",
+]
 addopts = "--import-mode=importlib"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
@@ -13,4 +18,4 @@ line-length = 100
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "rag_mcp"]
+known-first-party = ["app", "rag_mcp", "ops_mcp", "aegis_sandbox"]
