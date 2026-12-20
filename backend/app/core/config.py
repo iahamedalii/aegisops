@@ -27,7 +27,9 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
         default="INFO"
     )
-    cors_origins: str = Field(default="http://localhost:5173,http://127.0.0.1:5173")
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    )
 
     # PostgreSQL + pgvector
     postgres_host: str = Field(default="localhost")
@@ -38,11 +40,12 @@ class Settings(BaseSettings):
     postgres_pool_min_size: int = Field(default=1, ge=1)
     postgres_pool_max_size: int = Field(default=10, ge=1)
 
-    # Redis
+    # Redis & Rate Limiting
     redis_host: str = Field(default="localhost")
     redis_port: int = Field(default=6379, ge=1, le=65535)
     redis_db: int = Field(default=0, ge=0)
     redis_password: SecretStr = Field(default=SecretStr(""))
+    rate_limit_requests_per_minute: int = Field(default=60, ge=1, le=1000)
 
     # Local LLM (Ollama)
     llm_provider: Literal["ollama"] = Field(default="ollama")

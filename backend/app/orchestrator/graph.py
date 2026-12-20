@@ -1,6 +1,7 @@
-"""LangGraph StateGraph assembly, PostgreSQL checkpointing, and HITL resume controller."""
+"""LangGraph StateGraph assembly, PostgreSQL checkpointing, SSE streaming, and HITL."""
 
 import uuid
+from collections.abc import AsyncIterator
 from typing import Any
 
 from langchain_core.messages import HumanMessage
@@ -15,7 +16,7 @@ from aegis_sandbox.runner import DockerSandboxRunner
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.orchestrator.llm import AsyncChatModel, build_ollama_chat_model
-from app.orchestrator.mcp_tools import LangChainMCPToolkit, MCPToolClient
+from app.orchestrator.mcp_tools import LangChainMCPToolkit, MCPToolClient, ToolDescriptor
 from app.orchestrator.nodes import AegisGraphNodes
 from app.orchestrator.state import AegisState
 from app.schemas.orchestrator import OrchestratorTurnResponse
@@ -118,6 +119,10 @@ class AegisOrchestrator:
         self._graph: Any = None
         self._started = False
 
+    def list_mcp_tools(self) -> list[ToolDescriptor]:
+        """Return currently discovered MCP tools across rag-mcp and ops-mcp."""
+        return self._mcp_client.list_descriptors()
+
     async def start(self) -> None:
         """Initialize Postgres checkpointer (with setup()), MCPAdapter sessions, and graph."""
         if self._started:
@@ -210,6 +215,53 @@ class AegisOrchestrator:
             error_log=list(values.get("error_log", [])),
         )
 
+    async def _stream_graph_input(
+        self,
+        graph_input: Any,
+        *,
+        thread_id: str,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield structured real-time node updates and a final turn snapshot for SSE clients."""
+        config = {"configurable": {"thread_id": thread_id}}
+        yield {"event": "started", "thread_id": thread_id}
+
+        interrupt_holder: dict[str, Any] = {}
+        async for chunk in self._graph.astream(
+            graph_input,
+            config=config,
+            stream_mode="updates",
+        ):
+            if not isinstance(chunk, dict):
+                continue
+            if "__interrupt__" in chunk:
+                interrupt_holder["__interrupt__"] = chunk["__interrupt__"]
+                continue
+
+            for node_name, update in chunk.items():
+                if not isinstance(update, dict):
+                    continue
+                trace_items = update.get("agent_trace") or []
+                latest_trace = trace_items[-1] if trace_items else None
+                yield {
+                    "event": "node_update",
+                    "thread_id": thread_id,
+                    "node": node_name,
+                    "step_count": update.get("step_count"),
+                    "next_worker": update.get("next_worker"),
+                    "latest_trace": latest_trace,
+                    "plan": update.get("plan"),
+                    "retrieved_docs": update.get("retrieved_docs"),
+                    "code_artifacts": update.get("code_artifacts"),
+                    "pending_approval": update.get("pending_approval"),
+                }
+
+        turn = await self._build_turn_response(thread_id, interrupt_holder)
+        yield {
+            "event": turn.status,
+            "thread_id": thread_id,
+            "data": turn.model_dump(mode="json"),
+        }
+
     async def run_turn(
         self,
         message: str,
@@ -233,6 +285,27 @@ class AegisOrchestrator:
         result = await self._graph.ainvoke(input_state, config=config)
         return await self._build_turn_response(tid, result)
 
+    async def stream_turn(
+        self,
+        message: str,
+        *,
+        thread_id: str | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Stream live multi-agent step events for a new or continued user prompt."""
+        if not self._started:
+            await self.start()
+
+        tid = thread_id or str(uuid.uuid4())
+        input_state: AegisState = {
+            "thread_id": tid,
+            "messages": [HumanMessage(content=message)],
+            "step_count": 0,
+            "pending_approval": None,
+            "final_response": "",
+        }
+        async for event in self._stream_graph_input(input_state, thread_id=tid):
+            yield event
+
     async def resume_approval(
         self,
         thread_id: str,
@@ -250,6 +323,21 @@ class AegisOrchestrator:
             config=config,
         )
         return await self._build_turn_response(thread_id, result)
+
+    async def stream_approval(
+        self,
+        thread_id: str,
+        *,
+        approved: bool,
+        comment: str = "",
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Stream live multi-agent step events after approving or rejecting an HITL interrupt."""
+        if not self._started:
+            await self.start()
+
+        cmd = Command(resume={"approved": approved, "comment": comment})
+        async for event in self._stream_graph_input(cmd, thread_id=thread_id):
+            yield event
 
     async def get_thread_state(self, thread_id: str) -> OrchestratorTurnResponse:
         """Inspect persisted checkpoint state for a thread."""
