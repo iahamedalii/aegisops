@@ -1,0 +1,79 @@
+name: AegisOps CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-lint-and-tests:
+    name: Python Lint (Ruff) & Pytest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt \
+            -r mcp_servers/rag_mcp_server/requirements.txt \
+            -r mcp_servers/ops_mcp_server/requirements.txt \
+            -r sandbox/requirements.txt \
+            pytest pytest-asyncio ruff
+
+      - name: Run Ruff lint checks
+        run: ruff check backend mcp_servers sandbox
+
+      - name: Run unit and integration test suite
+        run: pytest -v
+
+  frontend-typecheck-and-build:
+    name: Frontend TypeScript & Vite Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package.json
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Production Vite build
+        run: npm run build
+
+  docker-build-verification:
+    name: Docker Image & Compose Validation
+    runs-on: ubuntu-latest
+    needs: [python-lint-and-tests, frontend-typecheck-and-build]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Compose manifests
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          docker compose -f docker-compose.prod.yml config -q
+
+      - name: Build hardened sandbox image
+        run: docker build -t aegisops-sandbox:latest ./sandbox

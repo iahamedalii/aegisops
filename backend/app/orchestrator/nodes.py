@@ -3,6 +3,7 @@
 import difflib
 import json
 import time
+from pathlib import PurePosixPath
 from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -74,6 +75,50 @@ def _latest_user_message(state: AegisState) -> str:
     return ""
 
 
+def build_sandbox_file_bundle(proposal: CodingFixProposal) -> dict[str, str]:
+    """Mount fixed module at both flat and nested package paths so imports always resolve."""
+    bundle: dict[str, str] = {
+        proposal.module_filename: proposal.full_fixed_module,
+        proposal.test_filename: proposal.unit_test_code,
+    }
+    norm_target = proposal.target_path.strip().replace("\\", "/").lstrip("/")
+    if "/" in norm_target and ".." not in PurePosixPath(norm_target).parts:
+        bundle[norm_target] = proposal.full_fixed_module
+        parent = PurePosixPath(norm_target).parent
+        accum: list[str] = []
+        for part in parent.parts:
+            accum.append(part)
+            init_path = "/".join(accum) + "/__init__.py"
+            bundle.setdefault(init_path, "")
+    return bundle
+
+
+def _summarize_ops_finding(item: dict[str, Any]) -> dict[str, Any]:
+    """Preserve complete source/log content for coding_agent while keeping prompt compact."""
+    entry: dict[str, Any] = {
+        "tool": item.get("tool"),
+        "status": item.get("status"),
+    }
+    result = item.get("result")
+    if isinstance(result, dict):
+        if "content" in result and "relative_path" in result:
+            entry["relative_path"] = result.get("relative_path")
+            entry["file_content"] = str(result.get("content", ""))[:3000]
+            return entry
+        if "lines" in result and "service" in result:
+            entry["service"] = result.get("service")
+            entry["lines"] = result.get("lines", [])[:25]
+            return entry
+        if "applied" in result:
+            entry["applied"] = result.get("applied")
+            entry["relative_path"] = result.get("relative_path")
+            entry["detail"] = result.get("detail")
+            entry["unified_diff"] = str(result.get("unified_diff", ""))[:800]
+            return entry
+    entry["summary"] = str(item.get("summary", ""))[:1200]
+    return entry
+
+
 def _state_brief(state: AegisState) -> dict[str, Any]:
     """Build a compact JSON summary of current state for LLM prompts (fits 8B context)."""
     docs = [
@@ -81,27 +126,23 @@ def _state_brief(state: AegisState) -> dict[str, Any]:
             "filename": d.get("filename"),
             "section_header": d.get("section_header"),
             "rrf_score": d.get("rrf_score"),
-            "snippet": str(d.get("snippet", ""))[:220],
+            "snippet": str(d.get("snippet", ""))[:260],
         }
         for d in state.get("retrieved_docs", [])[:5]
     ]
-    ops = [
-        {
-            "tool": item.get("tool"),
-            "status": item.get("status"),
-            "summary": str(item.get("summary", ""))[:400],
-        }
-        for item in state.get("ops_findings", [])[-6:]
-    ]
+    ops = [_summarize_ops_finding(item) for item in state.get("ops_findings", [])[-6:]]
     code = [
         {
             "target_path": item.get("target_path"),
             "sandbox_status": item.get("sandbox_status"),
+            "sandbox_exit_code": item.get("sandbox_exit_code"),
+            "sandbox_stdout": str(item.get("sandbox_stdout", ""))[:400],
+            "sandbox_stderr": str(item.get("sandbox_stderr", ""))[:400],
             "attempts": item.get("attempts"),
             "explanation": item.get("explanation"),
             "original_snippet": item.get("original_snippet", ""),
             "replacement_snippet": item.get("replacement_snippet", ""),
-            "unified_diff": str(item.get("unified_diff", ""))[:500],
+            "unified_diff": str(item.get("unified_diff", ""))[:600],
         }
         for item in state.get("code_artifacts", [])[-3:]
     ]
@@ -116,10 +157,12 @@ def _state_brief(state: AegisState) -> dict[str, Any]:
 
 
 def _build_unified_diff(path: str, before: str, after: str) -> str:
+    before_norm = before if (not before or before.endswith("\n")) else f"{before}\n"
+    after_norm = after if (not after or after.endswith("\n")) else f"{after}\n"
     return "".join(
         difflib.unified_diff(
-            before.splitlines(keepends=True),
-            after.splitlines(keepends=True),
+            before_norm.splitlines(keepends=True),
+            after_norm.splitlines(keepends=True),
             fromfile=f"a/{path}",
             tofile=f"b/{path}",
         )
@@ -173,7 +216,7 @@ class AegisGraphNodes:
 
         user_query = _latest_user_message(state)
         tools_info = [
-            f"{d.name} ({d.server}, destructive={d.destructive})"
+            f"{d.name}({', '.join(d.parameters)}) [{d.server}, destructive={d.destructive}]"
             for d in self._mcp.list_descriptors()
         ]
         brief = _state_brief(state)
@@ -189,10 +232,13 @@ class AegisGraphNodes:
             "Rules:\n"
             "1. Do not repeat a worker if its evidence is already present unless a new action "
             "(like applying a verified patch) is explicitly requested.\n"
-            "2. If the user asks to apply a fix/patch and coding_agent has verified a passing "
-            "fix (sandbox_status=='passed'), route to ops_agent to propose apply_patch.\n"
-            "3. Once apply_patch has been approved/applied OR rejected, route to synthesize.\n"
-            "4. Respond strictly as JSON matching: "
+            "2. If the user asks to inspect and fix a file, route to ops_agent first to read the "
+            "file with inspect_repo_file, then coding_agent to verify the fix in Docker sandbox.\n"
+            "3. ONLY route to ops_agent for apply_patch when coding_agent has a code_artifact with "
+            "sandbox_status == 'passed'. NEVER propose apply_patch if sandbox_status != 'passed'.\n"
+            "4. Once apply_patch has been approved_and_executed OR rejected_by_human, route to "
+            "synthesize.\n"
+            "5. Respond strictly as JSON matching: "
             '{"reasoning": str, "next_worker": "rag_agent"|"ops_agent"|"coding_agent"|'
             '"synthesize", "task_instruction": str, "plan": [{"step_id": str, "worker": str, '
             '"goal": str, "status": "pending"|"in_progress"|"done"|"failed"}]}.'
@@ -358,6 +404,7 @@ class AegisGraphNodes:
         ops_tools = [
             {
                 "name": d.name,
+                "parameters": list(d.parameters),
                 "description": d.description,
                 "destructive": d.destructive,
             }
@@ -366,11 +413,15 @@ class AegisGraphNodes:
 
         system_prompt = (
             "You are the AegisOps Ops/Tool Agent. Pick ONE ops-mcp-server tool call to execute.\n"
-            "Read-only tools run immediately: list_workspace_files, read_logs, inspect_repo_file, "
-            "list_incidents.\n"
-            "Write tools require HITL approval: apply_patch, create_incident_report.\n"
-            "For apply_patch arguments: relative_path, original_snippet, replacement_snippet, "
-            "reason.\n"
+            "Exact parameter names:\n"
+            "- list_workspace_files(subdir='')\n"
+            "- read_logs(service, level=None, tail=50, search=None)\n"
+            "- inspect_repo_file(relative_path, start_line=1, end_line=None)\n"
+            "- list_incidents(status=None, severity=None)\n"
+            "- apply_patch(relative_path, original_snippet, replacement_snippet, reason)\n"
+            "- create_incident_report(title, service, severity, summary, root_cause, remediation)\n"
+            "For apply_patch, copy original_snippet and replacement_snippet verbatim from the "
+            "passing code_artifact and inspected file_content.\n"
             "Respond strictly as JSON: "
             '{"tool_name": str, "arguments": dict, "reason": str}.'
         )
@@ -456,7 +507,6 @@ class AegisGraphNodes:
                 "agent_trace": trace,
             }
 
-        # Execute read-only ops tool immediately
         try:
             result = await self._mcp.call_tool(tool_name, arguments)
             findings.append(
@@ -465,7 +515,7 @@ class AegisGraphNodes:
                     "status": "executed",
                     "arguments": arguments,
                     "result": result,
-                    "summary": json.dumps(result)[:800],
+                    "summary": json.dumps(result)[:1600],
                 }
             )
             trace.append(
@@ -518,7 +568,6 @@ class AegisGraphNodes:
         if not pending:
             return {"pending_approval": None}
 
-        # Durably pause graph here; on resume, interrupt() returns Command(resume=...) payload.
         human_response = interrupt(pending)
 
         tool_name = str(pending.get("tool_name", ""))
@@ -567,7 +616,7 @@ class AegisGraphNodes:
                     "status": "approved_and_executed",
                     "arguments": arguments,
                     "result": result,
-                    "summary": json.dumps(result)[:800],
+                    "summary": json.dumps(result)[:1600],
                 }
             )
             trace.append(
@@ -621,17 +670,22 @@ class AegisGraphNodes:
         final_artifact: dict[str, Any] | None = None
 
         system_prompt = (
-            "You are the AegisOps Sandboxed Coding Assistant. Given logs, runbooks, and inspected "
-            "code, generate a minimal, correct Python fix and a pytest unit test suite.\n"
-            "Respond strictly as JSON:\n"
+            "You are the AegisOps Sandboxed Coding Assistant. Inspect `file_content` in "
+            "`ops_findings`, generate a minimal, correct Python fix, and write pytest unit tests.\n"
+            "Critical rules:\n"
+            "1. Copy `original_snippet` VERBATIM (exact indentation and characters) from "
+            "`file_content` so `apply_patch` can match it cleanly.\n"
+            "2. Both `module_filename` and `test_filename` are placed in `/workspace/`. Import "
+            "directly by module name in `unit_test_code` (e.g. `from payment_client import ...`).\n"
+            "3. Respond strictly as JSON:\n"
             "{\n"
             '  "target_path": "services/checkout_api/payment_client.py",\n'
             '  "module_filename": "payment_client.py",\n'
             '  "test_filename": "test_payment_client.py",\n'
-            '  "original_snippet": "exact buggy lines from original file",\n'
+            '  "original_snippet": "exact buggy lines copied verbatim from file_content",\n'
             '  "replacement_snippet": "exact fixed lines",\n'
             '  "full_fixed_module": "complete valid Python module text",\n'
-            '  "unit_test_code": "complete pytest test file importing module_filename",\n'
+            '  "unit_test_code": "complete pytest test file importing module_filename directly",\n'
             '  "explanation": "concise summary of the root cause and fix"\n'
             "}"
         )
@@ -660,10 +714,7 @@ class AegisGraphNodes:
                 continue
 
             sandbox_res = await self._sandbox.run_pytest(
-                files={
-                    proposal.module_filename: proposal.full_fixed_module,
-                    proposal.test_filename: proposal.unit_test_code,
-                },
+                files=build_sandbox_file_bundle(proposal),
                 test_target=proposal.test_filename,
             )
 
@@ -727,16 +778,21 @@ class AegisGraphNodes:
         }
 
     async def synthesize_node(self, state: AegisState) -> dict[str, Any]:
-        """Produce the final grounded, cited engineering response."""
+        """Produce the final grounded, honest, cited engineering response."""
         t0 = time.perf_counter()
         step_count = int(state.get("step_count", 0))
         trace = list(state.get("agent_trace", []))
 
         system_prompt = (
             "You are AegisOps, a Senior SRE & Engineering Copilot. Synthesize a clear, concise, "
-            "actionable response strictly grounded in the retrieved runbooks, ops logs/files, "
-            "sandbox test verification results, and HITL approval outcomes below.\n"
-            "Always cite exact runbook filenames and section headers when referencing docs."
+            "actionable response strictly grounded in the collected evidence below.\n"
+            "Strict honesty & grounding rules:\n"
+            "1. Always cite exact runbook filenames and section headers when referencing docs.\n"
+            "2. NEVER claim sandbox tests passed if `sandbox_status != 'passed'`; report the "
+            "exact `sandbox_status` and any error output.\n"
+            "3. Report the exact HITL outcome: if `apply_patch` succeeded (`applied: true`), "
+            "confirm it was applied; if `applied: false` or `rejected_by_human`, state that "
+            "honestly."
         )
         user_prompt = (
             f"Original user request:\n{_latest_user_message(state)}\n\n"
@@ -766,8 +822,18 @@ class AegisGraphNodes:
             }
         )
 
+        completed_plan = [
+            {
+                **step,
+                "status": "failed" if step.get("status") == "failed" else "done",
+            }
+            for step in state.get("plan", [])
+            if isinstance(step, dict)
+        ]
+
         return {
             "final_response": answer,
             "messages": [AIMessage(content=answer)],
+            "plan": completed_plan,
             "agent_trace": trace,
         }

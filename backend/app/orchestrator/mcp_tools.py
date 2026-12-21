@@ -23,6 +23,7 @@ class ToolDescriptor:
     server: str
     description: str
     destructive: bool
+    parameters: tuple[str, ...] = ()
 
 
 class MCPToolClient(Protocol):
@@ -62,12 +63,22 @@ def detect_destructive_tool(tool: BaseTool) -> bool:
     return False
 
 
+def extract_tool_parameters(tool: BaseTool) -> tuple[str, ...]:
+    """Extract parameter names from a LangChain BaseTool schema for cleaner 8B prompts."""
+    try:
+        args = tool.args
+        if isinstance(args, dict):
+            return tuple(sorted(str(k) for k in args.keys()))
+    except Exception:
+        pass
+    return ()
+
+
 def parse_tool_result(raw_result: Any) -> dict[str, Any]:
     """Normalize LangChain MCPAdapter tool return values into a JSON dict."""
     if isinstance(raw_result, dict):
         return raw_result
 
-    # LangChain response_format="content_and_artifact" or ToolMessage
     artifact = getattr(raw_result, "artifact", None)
     if isinstance(artifact, dict):
         structured = artifact.get("structured_content") or artifact.get("structuredContent")
@@ -146,6 +157,7 @@ class LangChainMCPToolkit:
                         server=server_name,
                         description=tool.description or "",
                         destructive=destructive,
+                        parameters=extract_tool_parameters(tool),
                     )
                 logger.info(
                     "mcp_adapter_connected",

@@ -4,32 +4,37 @@ interface DiffViewerProps {
 }
 
 export function DiffViewer({ diffText, title }: DiffViewerProps) {
-  const lines = diffText.split("\n");
+  const lines = diffText.replace(/\r\n/g, "\n").split("\n");
+  while (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+
   return (
-    <div className="rounded-lg border border-slate-700 bg-slate-950 overflow-hidden">
+    <div className="rounded border border-borderStrong bg-paper overflow-hidden">
       {title && (
-        <div className="border-b border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs font-mono text-slate-300">
+        <div className="border-b border-borderSoft bg-latte px-3 py-1.5 text-[13px] font-mono text-cocoa">
           {title}
         </div>
       )}
-      <pre className="p-3 text-xs leading-relaxed overflow-x-auto">
+      <div className="overflow-x-auto bg-linen py-2 font-mono text-xs leading-6">
         {lines.map((line, idx) => {
-          let cls = "text-slate-300";
+          let rowCls = "px-3 text-espresso";
           if (line.startsWith("+") && !line.startsWith("+++")) {
-            cls = "bg-emerald-950/60 text-emerald-300 block -mx-3 px-3";
+            rowCls = "px-3 bg-sageBg text-sageText border-l-2 border-sageBorder";
           } else if (line.startsWith("-") && !line.startsWith("---")) {
-            cls = "bg-rose-950/60 text-rose-300 block -mx-3 px-3";
+            rowCls = "px-3 bg-rustBg text-rustText border-l-2 border-rustBorder";
           } else if (line.startsWith("@@")) {
-            cls = "text-cyan-400 block";
+            rowCls = "px-3 bg-parchment/70 text-cocoa font-medium";
+          } else if (line.startsWith("---") || line.startsWith("+++")) {
+            rowCls = "px-3 text-taupe text-[13px]";
           }
           return (
-            <span key={idx} className={cls}>
+            <div key={idx} className={`${rowCls} whitespace-pre`}>
               {line || " "}
-              {"\n"}
-            </span>
+            </div>
           );
         })}
-      </pre>
+      </div>
     </div>
   );
 }

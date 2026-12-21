@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
+import { AlertTriangle, Check, X } from "lucide-react";
 import type { PendingApproval } from "../types/aegis";
 import { DiffViewer } from "./DiffViewer";
 
@@ -13,79 +13,88 @@ export function ApprovalCard({ approval, disabled, onDecide }: ApprovalCardProps
   const [comment, setComment] = useState("");
 
   return (
-    <div className="rounded-xl border border-amber-500/50 bg-amber-950/20 p-4 shadow-lg space-y-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0" />
-          <div>
-            <h3 className="text-sm font-semibold text-amber-200">
-              Human-in-the-Loop Approval Required
-            </h3>
-            <p className="text-xs text-amber-300/80">
-              Guarded destructive MCP tool{" "}
-              <code className="rounded bg-amber-900/50 px-1.5 py-0.5 text-amber-100">
-                {approval.tool_name}
-              </code>{" "}
-              is paused awaiting your review.
-            </p>
-          </div>
+    <div className="rounded-md border-2 border-ochreBorder bg-paper overflow-hidden">
+      {/* Header banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ochreBorder bg-ochreBg px-4 py-2.5">
+        <div className="flex items-center gap-2">
+          <AlertTriangle className="h-4 w-4 text-ochreText shrink-0" />
+          <h3 className="font-serif text-sm font-semibold text-ochreText">
+            Approval Required Before Writing Changes
+          </h3>
         </div>
-        <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-medium text-amber-300 border border-amber-500/30">
-          destructiveHint=true
+        <span className="rounded border border-ochreBorder bg-paper px-2 py-0.5 font-mono text-[13px] text-ochreText">
+          {approval.tool_name}
         </span>
       </div>
 
-      <div className="text-xs text-slate-300 space-y-1">
-        <div>
-          <span className="text-slate-400">Reason:</span> {approval.reason}
-        </div>
-        {approval.target_path && (
+      {/* Body */}
+      <div className="p-4 space-y-3">
+        <p className="text-xs leading-relaxed text-cocoa">
+          Execution has paused because{" "}
+          <code className="rounded border border-borderSoft bg-linen px-1.5 py-0.5 font-mono text-espresso">
+            {approval.tool_name}
+          </code>{" "}
+          modifies workspace files. Nothing has been written yet. Review the proposed change below
+          and choose whether to proceed.
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded border border-borderSoft bg-linen px-3 py-2 text-xs">
           <div>
-            <span className="text-slate-400">Target Path:</span>{" "}
-            <code className="text-cyan-300">{approval.target_path}</code>
+            <span className="font-medium text-taupe block text-[13px] uppercase tracking-wide">
+              Purpose
+            </span>
+            <span className="text-espresso">{approval.reason}</span>
           </div>
+          {approval.target_path && (
+            <div>
+              <span className="font-medium text-taupe block text-[13px] uppercase tracking-wide">
+                Target File
+              </span>
+              <code className="font-mono text-mochaDark">{approval.target_path}</code>
+            </div>
+          )}
+        </div>
+
+        {approval.unified_diff_preview ? (
+          <DiffViewer
+            diffText={approval.unified_diff_preview}
+            title={approval.target_path ?? "Proposed Patch Diff"}
+          />
+        ) : (
+          <pre className="rounded border border-borderSoft bg-linen p-3 font-mono text-xs text-espresso overflow-x-auto">
+            {JSON.stringify(approval.arguments, null, 2)}
+          </pre>
         )}
-      </div>
 
-      {approval.unified_diff_preview ? (
-        <DiffViewer
-          diffText={approval.unified_diff_preview}
-          title={approval.target_path ?? "Proposed Patch Diff"}
-        />
-      ) : (
-        <pre className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs text-slate-300 overflow-x-auto">
-          {JSON.stringify(approval.arguments, null, 2)}
-        </pre>
-      )}
-
-      <div className="flex flex-col sm:flex-row gap-2 pt-1">
-        <input
-          type="text"
-          value={comment}
-          onChange={(e) => setComment(e.target.value)}
-          disabled={disabled}
-          placeholder="Optional reviewer note (e.g., LGTM or hold off)..."
-          className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
-        />
-        <div className="flex gap-2">
-          <button
-            type="button"
+        <div className="flex flex-col sm:flex-row gap-2 pt-1">
+          <input
+            type="text"
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
             disabled={disabled}
-            onClick={() => onDecide(true, comment)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 transition"
-          >
-            <CheckCircle2 className="h-4 w-4" />
-            Approve &amp; Execute
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => onDecide(false, comment)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600/90 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 transition"
-          >
-            <XCircle className="h-4 w-4" />
-            Reject
-          </button>
+            placeholder="Optional reviewer note (e.g., Looks good, apply patch)..."
+            className="flex-1 rounded border border-borderStrong bg-paper px-3 py-2 text-xs text-espresso placeholder-taupe focus:border-mocha focus:outline-none disabled:opacity-50"
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onDecide(true, comment)}
+              className="inline-flex items-center gap-1.5 rounded border border-mochaDark bg-mocha px-3.5 py-2 text-xs font-medium text-paper hover:bg-mochaDark disabled:opacity-50 transition-colors"
+            >
+              <Check className="h-3.5 w-3.5" />
+              Approve &amp; Apply
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onDecide(false, comment)}
+              className="inline-flex items-center gap-1.5 rounded border border-rustBorder bg-rustBg px-3.5 py-2 text-xs font-medium text-rustText hover:bg-parchment disabled:opacity-50 transition-colors"
+            >
+              <X className="h-3.5 w-3.5" />
+              Reject
+            </button>
+          </div>
         </div>
       </div>
     </div>
