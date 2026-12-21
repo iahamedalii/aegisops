@@ -1,6 +1,7 @@
 """Safe workspace operations with strict path confinement and unified diff patching."""
 
 import difflib
+import fnmatch
 import json
 import re
 from datetime import UTC, datetime
@@ -8,16 +9,33 @@ from pathlib import Path
 
 from ops_mcp.schemas import (
     ApplyPatchResponse,
+    CodeSearchMatch,
     CreateIncidentResponse,
     IncidentRecord,
     InspectFileResponse,
     ListFilesResponse,
     ListIncidentsResponse,
     ReadLogsResponse,
+    SearchCodeResponse,
 )
 
 SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 ALLOWED_SEVERITIES = {"SEV-1", "SEV-2", "SEV-3", "SEV-4"}
+IGNORED_DIR_NAMES = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+        ".next",
+    }
+)
 
 
 class WorkspaceSecurityError(ValueError):
@@ -49,23 +67,99 @@ class WorkspaceOpsService:
             ) from exc
         return candidate
 
+    def _is_ignored_path(self, rel_parts: tuple[str, ...]) -> bool:
+        return any(part.startswith(".") or part in IGNORED_DIR_NAMES for part in rel_parts)
+
+    def _iter_workspace_files(self, base: Path) -> list[Path]:
+        if not base.exists() or not base.is_dir():
+            return []
+        files: list[Path] = []
+        for path in sorted(base.rglob("*")):
+            if not path.is_file():
+                continue
+            rel_parts = path.relative_to(self._root).parts
+            if self._is_ignored_path(rel_parts):
+                continue
+            files.append(path)
+        return files
+
     def list_workspace_files(self, subdir: str = "") -> ListFilesResponse:
         """List relative paths of files under workspace or an optional subdirectory."""
-        if subdir.strip():
-            base = self.resolve_safe_path(subdir)
-        else:
-            base = self._root
-
-        if not base.exists() or not base.is_dir():
-            return ListFilesResponse(subdir=subdir, total_files=0, files=[])
-
+        base = self.resolve_safe_path(subdir) if subdir.strip() else self._root
         found = [
             p.relative_to(self._root).as_posix()
-            for p in sorted(base.rglob("*"))
-            if p.is_file()
-            and not any(part.startswith(".") for part in p.relative_to(self._root).parts)
+            for p in self._iter_workspace_files(base)
         ]
         return ListFilesResponse(subdir=subdir, total_files=len(found), files=found)
+
+    def search_code(
+        self,
+        query: str,
+        subdir: str = "",
+        file_glob: str = "",
+        case_sensitive: bool = False,
+        max_results: int = 30,
+    ) -> SearchCodeResponse:
+        """Search text across repository files inside workspace with strict path confinement."""
+        needle = query.strip()
+        if not needle:
+            raise ValueError("search_code query must be non-empty.")
+
+        base = self.resolve_safe_path(subdir) if subdir.strip() else self._root
+        bounded_limit = max(1, min(max_results, 100))
+        glob_pattern = file_glob.strip()
+        needle_cmp = needle if case_sensitive else needle.lower()
+
+        matches: list[CodeSearchMatch] = []
+        files_scanned = 0
+        truncated = False
+
+        for path in self._iter_workspace_files(base):
+            rel_posix = path.relative_to(self._root).as_posix()
+            if glob_pattern and not (
+                fnmatch.fnmatch(rel_posix, glob_pattern)
+                or fnmatch.fnmatch(path.name, glob_pattern)
+            ):
+                continue
+
+            try:
+                if path.stat().st_size > self._max_file_bytes:
+                    continue
+                raw_bytes = path.read_bytes()
+            except OSError:
+                continue
+
+            # Skip binary files containing null bytes
+            if b"\x00" in raw_bytes[:4096]:
+                continue
+
+            files_scanned += 1
+            text = raw_bytes.decode("utf-8", errors="replace")
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                haystack = line if case_sensitive else line.lower()
+                if needle_cmp in haystack:
+                    if len(matches) >= bounded_limit:
+                        truncated = True
+                        break
+                    matches.append(
+                        CodeSearchMatch(
+                            relative_path=rel_posix,
+                            line_number=lineno,
+                            line_text=line.strip()[:240],
+                        )
+                    )
+            if truncated:
+                break
+
+        return SearchCodeResponse(
+            query=needle,
+            subdir=subdir,
+            file_glob=glob_pattern,
+            files_scanned=files_scanned,
+            total_matches=len(matches),
+            truncated=truncated,
+            matches=matches,
+        )
 
     def read_logs(
         self,

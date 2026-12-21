@@ -52,7 +52,7 @@ services:
     ports:
       - "${RAG_MCP_HOST_PORT:-8001}:8001"
     volumes:
-      - ./docs/runbooks:/docs/runbooks:ro
+      - ${RAG_DOCS_HOST_DIR:-./docs/runbooks}:/docs/runbooks:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -84,7 +84,7 @@ services:
     ports:
       - "${OPS_MCP_HOST_PORT:-8002}:8002"
     volumes:
-      - ./workspace:/workspace
+      - ${OPS_WORKSPACE_HOST_DIR:-./workspace}:/workspace
     healthcheck:
       test:
         [

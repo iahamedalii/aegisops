@@ -62,3 +62,41 @@ def test_unified_diff_separates_lines_without_trailing_newlines() -> None:
     assert "-    return 0.0" in lines
     assert "+    delay = base_delay * (2 ** (attempt - 1))" in lines
     assert "+    return min(delay, max_delay)" in lines
+
+
+def test_ops_tool_decision_and_brief_support_search_code() -> None:
+    from app.orchestrator.nodes import OpsToolDecision
+
+    decision = OpsToolDecision(
+        tool_name="search_code",
+        arguments={"query": "calculate_backoff_seconds", "file_glob": "*.py"},
+        reason="Locate backoff function across repo",
+    )
+    assert decision.tool_name == "search_code"
+
+    state = {
+        "step_count": 1,
+        "ops_findings": [
+            {
+                "tool": "search_code",
+                "status": "executed",
+                "result": {
+                    "query": "calculate_backoff_seconds",
+                    "total_matches": 1,
+                    "matches": [
+                        {
+                            "relative_path": "services/checkout_api/payment_client.py",
+                            "line_number": 4,
+                            "line_text": "def calculate_backoff_seconds(",
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+    brief = _state_brief(state)  # type: ignore[arg-type]
+    assert brief["ops_findings"][0]["total_matches"] == 1
+    assert (
+        brief["ops_findings"][0]["matches"][0]["relative_path"]
+        == "services/checkout_api/payment_client.py"
+    )

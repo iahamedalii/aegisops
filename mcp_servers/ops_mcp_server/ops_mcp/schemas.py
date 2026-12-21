@@ -70,3 +70,23 @@ class CreateIncidentResponse(BaseModel):
     created: bool
     incident: IncidentRecord
     report_path: str
+
+
+class CodeSearchMatch(BaseModel):
+    """Single line match returned by search_code."""
+
+    relative_path: str
+    line_number: int = Field(ge=1)
+    line_text: str
+
+
+class SearchCodeResponse(BaseModel):
+    """Structured output for repo-wide search_code."""
+
+    query: str
+    subdir: str
+    file_glob: str
+    files_scanned: int = Field(ge=0)
+    total_matches: int = Field(ge=0)
+    truncated: bool = False
+    matches: list[CodeSearchMatch]

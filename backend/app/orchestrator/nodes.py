@@ -46,6 +46,7 @@ class OpsToolDecision(BaseModel):
         "list_workspace_files",
         "read_logs",
         "inspect_repo_file",
+        "search_code",
         "list_incidents",
         "apply_patch",
         "create_incident_report",
@@ -108,6 +109,11 @@ def _summarize_ops_finding(item: dict[str, Any]) -> dict[str, Any]:
         if "lines" in result and "service" in result:
             entry["service"] = result.get("service")
             entry["lines"] = result.get("lines", [])[:25]
+            return entry
+        if "matches" in result and "query" in result:
+            entry["query"] = result.get("query")
+            entry["total_matches"] = result.get("total_matches", 0)
+            entry["matches"] = result.get("matches", [])[:20]
             return entry
         if "applied" in result:
             entry["applied"] = result.get("applied")
@@ -224,7 +230,7 @@ class AegisGraphNodes:
         system_prompt = (
             "You are the AegisOps Planner/Supervisor Agent. Coordinate specialized workers:\n"
             "- rag_agent: searches internal runbooks and incident postmortems with citations.\n"
-            "- ops_agent: inspects service logs, workspace files, incidents, and proposes "
+            "- ops_agent: searches repo code (search_code), inspects logs/files/incidents, "
             "HITL-guarded apply_patch or create_incident_report calls.\n"
             "- coding_agent: generates Python fixes and verifies them inside the Docker sandbox.\n"
             "- synthesize: produces the final cited answer once sufficient evidence/actions "
@@ -417,6 +423,8 @@ class AegisGraphNodes:
             "- list_workspace_files(subdir='')\n"
             "- read_logs(service, level=None, tail=50, search=None)\n"
             "- inspect_repo_file(relative_path, start_line=1, end_line=None)\n"
+            "- search_code(query, subdir='', file_glob='', case_sensitive=False, "
+            "max_results=30)\n"
             "- list_incidents(status=None, severity=None)\n"
             "- apply_patch(relative_path, original_snippet, replacement_snippet, reason)\n"
             "- create_incident_report(title, service, severity, summary, root_cause, remediation)\n"

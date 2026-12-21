@@ -22,6 +22,7 @@ from ops_mcp.schemas import (
     ListFilesResponse,
     ListIncidentsResponse,
     ReadLogsResponse,
+    SearchCodeResponse,
 )
 from ops_mcp.workspace import WorkspaceOpsService
 
@@ -140,6 +141,28 @@ def create_ops_mcp_server(
             relative_path=relative_path,
             start_line=start_line,
             end_line=end_line,
+        )
+
+    @mcp.tool(
+        title="Search Repository Code",
+        annotations=READ_ONLY_ANNOTATIONS,
+    )
+    async def search_code(
+        query: str,
+        subdir: str = "",
+        file_glob: str = "",
+        case_sensitive: bool = False,
+        max_results: int = 30,
+        ctx: Context[OpsAppContext] | None = None,
+    ) -> SearchCodeResponse:
+        """Search across workspace source/config files for a literal symbol or text string."""
+        assert ctx is not None
+        return ctx.request_context.lifespan_context.service.search_code(
+            query=query,
+            subdir=subdir,
+            file_glob=file_glob,
+            case_sensitive=case_sensitive,
+            max_results=max_results,
         )
 
     @mcp.tool(

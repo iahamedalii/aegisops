@@ -72,6 +72,14 @@ export function describeTraceEntry(ev: AgentTraceEntry): HumanTraceStep {
         stageKey: "ops",
       };
     }
+    if (action === "search_code") {
+      return {
+        actor: "Workspace Inspector",
+        headline: "Searched repository code",
+        plainDetail: detail,
+        stageKey: "ops",
+      };
+    }
     if (action === "read_logs") {
       return {
         actor: "Workspace Inspector",

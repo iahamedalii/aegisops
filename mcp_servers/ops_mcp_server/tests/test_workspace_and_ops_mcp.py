@@ -103,6 +103,7 @@ async def test_ops_mcp_tool_annotations_separate_read_and_destructive_tools(
             "list_workspace_files",
             "read_logs",
             "inspect_repo_file",
+            "search_code",
             "list_incidents",
         }
         expected_destructive = {"apply_patch", "create_incident_report"}
@@ -126,3 +127,33 @@ async def test_ops_mcp_tool_annotations_separate_read_and_destructive_tools(
         assert logs_res.structured_content is not None
         assert logs_res.structured_content["total_lines_matched"] == 1
         assert "502" in logs_res.structured_content["lines"][0]
+
+
+def test_search_code_finds_matches_respects_globs_and_skips_ignored_dirs(
+    tmp_path: Path,
+) -> None:
+    ws = _seed_temp_workspace(tmp_path)
+    (ws / "node_modules" / "pkg").mkdir(parents=True)
+    (ws / "node_modules" / "pkg" / "index.js").write_text(
+        "function backoff() { return 0.0; }\n",
+        encoding="utf-8",
+    )
+    (ws / "services" / "demo" / "notes.txt").write_text(
+        "backoff note in txt\n",
+        encoding="utf-8",
+    )
+
+    service = WorkspaceOpsService(workspace_root=ws)
+
+    py_hits = service.search_code(query="backoff", file_glob="*.py")
+    assert py_hits.total_matches == 1
+    assert py_hits.matches[0].relative_path == "services/demo/client.py"
+    assert py_hits.matches[0].line_number == 1
+
+    all_hits = service.search_code(query="backoff")
+    paths = [m.relative_path for m in all_hits.matches]
+    assert all("node_modules" not in p for p in paths)
+    assert "services/demo/notes.txt" in paths
+
+    with pytest.raises(WorkspaceSecurityError):
+        service.search_code(query="backoff", subdir="../outside")

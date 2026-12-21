@@ -64,7 +64,43 @@ async def main_async() -> None:
     assert pytest_res.status == "passed" and "1 passed" in pytest_res.stdout, pytest_res
     print(f"   PASS ({pytest_res.duration_ms}ms): {pytest_res.stdout.strip().splitlines()[-1]}")
 
-    print("\nALL 5 LIVE SANDBOX CHECKS PASSED.")
+    print("6) Running offline FastAPI + SQLAlchemy + fakeredis pytest inside sandbox...")
+    backend_libs_res = await runner.run_pytest(
+        files={
+            "test_backend_stack.py": (
+                "import fakeredis\n"
+                "from fastapi import FastAPI\n"
+                "from fastapi.testclient import TestClient\n"
+                "from flask import Flask\n"
+                "from sqlalchemy import create_engine, text\n\n"
+                "def test_offline_backend_libraries():\n"
+                "    app = FastAPI()\n"
+                "    @app.get('/ping')\n"
+                "    def ping():\n"
+                "        return {'ok': True}\n"
+                "    assert TestClient(app).get('/ping').json() == {'ok': True}\n\n"
+                "    fapp = Flask(__name__)\n"
+                "    @fapp.get('/hello')\n"
+                "    def hello():\n"
+                "        return 'ok'\n"
+                "    assert fapp.test_client().get('/hello').data == b'ok'\n\n"
+                "    eng = create_engine('sqlite:///:memory:')\n"
+                "    with eng.connect() as conn:\n"
+                "        assert conn.execute(text('SELECT 1')).scalar() == 1\n\n"
+                "    r = fakeredis.FakeRedis(decode_responses=True)\n"
+                "    r.set('k', 'v')\n"
+                "    assert r.get('k') == 'v'\n"
+            ),
+        },
+        timeout_seconds=15,
+    )
+    assert (
+        backend_libs_res.status == "passed" and "1 passed" in backend_libs_res.stdout
+    ), backend_libs_res
+    line = backend_libs_res.stdout.strip().splitlines()[-1]
+    print(f"   PASS ({backend_libs_res.duration_ms}ms): {line}")
+
+    print("\nALL 6 LIVE SANDBOX CHECKS PASSED.")
 
 
 def main() -> None:
