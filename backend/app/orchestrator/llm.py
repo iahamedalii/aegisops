@@ -37,6 +37,13 @@ def build_ollama_chat_model(
     )
 
 
+def with_json_mode(model: AsyncChatModel) -> AsyncChatModel:
+    """Enable Ollama grammar-constrained JSON output without mutating the base model."""
+    if isinstance(model, ChatOllama):
+        return model.model_copy(update={"format": "json"})
+    return model
+
+
 def strip_thinking_tags(text: str) -> str:
     """Remove any <think>...</think> reasoning wrapper emitted by reasoning models."""
     return THINK_TAG_RE.sub("", text).strip()
@@ -96,7 +103,8 @@ async def invoke_json_model(
         SystemMessage(content=system_prompt),
         HumanMessage(content=user_prompt),
     ]
-    raw = await model.ainvoke(messages)
+    json_model = with_json_mode(model)
+    raw = await json_model.ainvoke(messages)
     text = coerce_message_text(raw)
     data = extract_json_object(text)
     return schema.model_validate(data)
