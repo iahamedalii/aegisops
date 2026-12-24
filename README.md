@@ -13,11 +13,27 @@ AegisOps is a containerized multi-agent incident triage, codebase inspection, an
 
 ## Interface & Workflow Showcase
 
-| Runbook + Log Triage (`pgvector` + `pg_trgm` RRF) | Isolated Docker Sandbox (`pytest`, `--network none`) |
-| :---: | :---: |
-| ![Runbook and Log Triage](docs/screenshots/runbook-log-triage.png) | ![Docker Sandbox Verification](docs/screenshots/docker-sandbox-proof.png) |
-| **Human-in-the-Loop Approval Gate (`apply_patch`)** | **Post-Approval Report & Markdown Export** |
-| ![HITL Approval Gate](docs/screenshots/hitl-approval-gate.png) | ![Final Approved Report](docs/screenshots/final-approved-report.png) |
+### 1. Runbook + Log Triage (`pgvector` + `pg_trgm` RRF)
+Cross-checks live service error logs against indexed postmortems and produces a cited incident report with hybrid retrieval scores.
+
+![Runbook and Log Triage](docs/screenshots/runbook-log-triage.png)
+
+### 2. Isolated Docker Sandbox (`pytest`, `--network none`)
+Verifies generated Python fixes inside an ephemeral, non-root, offline container (`aegisops-sandbox:latest`) before proposing any change to disk.
+
+<p align="center">
+  <img src="docs/screenshots/docker-sandbox-proof.png" alt="Isolated Docker Sandbox Verification" width="460" />
+</p>
+
+### 3. Human-in-the-Loop Approval Gate (`apply_patch`)
+Execution automatically pauses in PostgreSQL before any write tool runs so an engineer can inspect the target file and approve or reject the patch.
+
+![HITL Approval Gate](docs/screenshots/hitl-approval-gate.png)
+
+### 4. Post-Approval Report & Markdown Export
+After approval, AegisOps applies the patch, summarizes the remediation with test proof, and enables one-click `.md` report download.
+
+![Final Approved Report](docs/screenshots/final-approved-report.png)
 
 ---
 
