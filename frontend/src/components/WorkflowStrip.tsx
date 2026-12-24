@@ -39,7 +39,7 @@ function computeStageStates(
   for (const ev of trace) {
     const info = describeTraceEntry(ev);
     if (ev.status === "error") {
-      const targetStage = ev.agent === "system" && lastStage ? lastStage : info.stageKey;
+      const targetStage: StageId = ev.agent === "system" && lastStage ? lastStage : info.stageKey;
       states[targetStage] = "error";
       lastStage = targetStage;
     } else if (ev.status === "interrupted") {
