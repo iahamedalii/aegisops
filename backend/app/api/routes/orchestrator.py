@@ -1,5 +1,7 @@
 """Phase 4 + Phase 5 Orchestrator HTTP & SSE Streaming endpoints."""
 
+import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -16,6 +18,8 @@ from app.schemas.orchestrator import (
 
 router = APIRouter(prefix="/api/v1/orchestrator", tags=["orchestrator"])
 
+SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
+
 
 def _get_orchestrator(request: Request):
     orch = getattr(request.app.state, "orchestrator", None)
@@ -31,13 +35,41 @@ def _format_sse(event_name: str, payload: dict[str, Any]) -> str:
     return f"event: {event_name}\ndata: {json.dumps(payload, default=str)}\n\n"
 
 
-async def _sse_generator(stream: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
+async def _sse_generator(
+    stream: AsyncIterator[dict[str, Any]],
+    *,
+    keepalive_seconds: float = SSE_KEEPALIVE_INTERVAL_SECONDS,
+) -> AsyncIterator[str]:
+    """Stream SSE events while emitting comment heartbeats during slow LLM steps."""
+    stream_iter = stream.__aiter__()
+    pending: asyncio.Task[dict[str, Any]] | None = None
     try:
-        async for item in stream:
+        while True:
+            if pending is None:
+                pending = asyncio.create_task(stream_iter.__anext__())
+            done, _ = await asyncio.wait({pending}, timeout=keepalive_seconds)
+            if not done:
+                yield ": keepalive\n\n"
+                continue
+            task = pending
+            pending = None
+            try:
+                item = task.result()
+            except StopAsyncIteration:
+                break
             event_name = str(item.get("event", "message"))
             yield _format_sse(event_name, item)
     except Exception as exc:
         yield _format_sse("error", {"event": "error", "detail": str(exc)})
+    finally:
+        if pending is not None and not pending.done():
+            pending.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await pending
+        aclose = getattr(stream_iter, "aclose", None)
+        if callable(aclose):
+            with contextlib.suppress(Exception):
+                await aclose()
 
 
 @router.post(

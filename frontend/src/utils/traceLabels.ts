@@ -176,6 +176,21 @@ export function describeTraceEntry(ev: AgentTraceEntry): HumanTraceStep {
     };
   }
 
+  if (agent === "system") {
+    const headline =
+      action === "network_error"
+        ? "Stream connection interrupted"
+        : action === "approval_error"
+          ? "Approval resume failed"
+          : "Orchestrator error";
+    return {
+      actor: "System Error",
+      headline,
+      plainDetail: detail,
+      stageKey: "review",
+    };
+  }
+
   return {
     actor: agent,
     headline: action,

@@ -100,3 +100,22 @@ def test_ops_tool_decision_and_brief_support_search_code() -> None:
         brief["ops_findings"][0]["matches"][0]["relative_path"]
         == "services/checkout_api/payment_client.py"
     )
+
+
+async def test_sse_generator_emits_keepalive_without_cancelling_slow_stream() -> None:
+    import asyncio
+
+    from app.api.routes.orchestrator import _sse_generator
+
+    async def slow_stream():
+        yield {"event": "started", "thread_id": "t-keepalive"}
+        await asyncio.sleep(0.08)
+        yield {"event": "completed", "thread_id": "t-keepalive"}
+
+    chunks = [
+        chunk
+        async for chunk in _sse_generator(slow_stream(), keepalive_seconds=0.03)
+    ]
+    assert any(chunk == ": keepalive\n\n" for chunk in chunks)
+    assert any("event: started" in chunk for chunk in chunks)
+    assert any("event: completed" in chunk for chunk in chunks)

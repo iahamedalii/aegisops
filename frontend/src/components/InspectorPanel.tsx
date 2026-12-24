@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Activity, BookOpen, Terminal, Clock } from "lucide-react";
+import { Activity, AlertTriangle, BookOpen, Terminal, Clock } from "lucide-react";
 import type { AgentTraceEntry, CodeArtifact, PlanStep, RetrievedDoc } from "../types/aegis";
 import { describeTraceEntry, humanizeWorkerName } from "../utils/traceLabels";
 import { DiffViewer } from "./DiffViewer";
@@ -18,6 +18,8 @@ export function InspectorPanel({ plan, trace, docs, artifacts }: InspectorPanelP
   const [expandedChunkId, setExpandedChunkId] = useState<string | null>(null);
   const [showRawTrace, setShowRawTrace] = useState(false);
 
+  const errorEntries = trace.filter((ev) => ev.status === "error");
+
   const tabClass = (active: boolean) =>
     `flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium border-b-2 transition-colors ${
       active
@@ -35,6 +37,11 @@ export function InspectorPanel({ plan, trace, docs, artifacts }: InspectorPanelP
         >
           <Activity className="h-3.5 w-3.5" />
           Activity ({trace.length})
+          {errorEntries.length > 0 && (
+            <span className="ml-1 rounded bg-rustBg border border-rustBorder px-1.5 py-0.5 font-mono text-[11px] leading-none text-rustText">
+              {errorEntries.length} err
+            </span>
+          )}
         </button>
         <button
           type="button"
@@ -57,6 +64,26 @@ export function InspectorPanel({ plan, trace, docs, artifacts }: InspectorPanelP
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {tab === "activity" && (
           <>
+            {errorEntries.length > 0 && (
+              <section className="rounded border border-rustBorder bg-rustBg p-3 space-y-1.5">
+                <div className="flex items-center gap-1.5 font-serif text-xs font-semibold uppercase tracking-wider text-rustText">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  Errors ({errorEntries.length})
+                </div>
+                <ul className="space-y-1.5 text-xs text-rustText">
+                  {errorEntries.map((errEv, idx) => {
+                    const errInfo = describeTraceEntry(errEv);
+                    return (
+                      <li key={`err-summary-${errEv.step}-${idx}`} className="leading-relaxed">
+                        <span className="font-medium">{errInfo.headline}:</span>{" "}
+                        <span className="break-words">{errInfo.plainDetail}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+
             {plan.length > 0 && (
               <section className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -127,19 +154,36 @@ export function InspectorPanel({ plan, trace, docs, artifacts }: InspectorPanelP
                           ? "text-ochreText"
                           : "text-mocha";
 
+                    const isErr = ev.status === "error";
                     return (
-                      <li key={`${ev.step}-${ev.agent}-${idx}`} className="p-3 text-xs space-y-1">
+                      <li
+                        key={`${ev.step}-${ev.agent}-${idx}`}
+                        className={`p-3 text-xs space-y-1 ${
+                          isErr ? "bg-rustBg/70 border-l-2 border-rustBorder" : ""
+                        }`}
+                      >
                         <div className="flex items-center justify-between gap-2">
-                          <span className={`font-mono text-[13px] font-medium ${actorCls}`}>
-                            {info.actor}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className={`font-mono text-[13px] font-medium ${actorCls}`}>
+                              {info.actor}
+                            </span>
+                            {isErr && (
+                              <span className="rounded border border-rustBorder bg-paper px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-rustText">
+                                error
+                              </span>
+                            )}
+                          </div>
                           <span className="inline-flex items-center gap-1 font-mono text-[12px] text-taupe">
                             <Clock className="h-3 w-3" />
                             {Math.round(ev.duration_ms)}ms
                           </span>
                         </div>
-                        <div className="font-medium text-espresso">{info.headline}</div>
-                        <p className="text-cocoa leading-relaxed break-words">{info.plainDetail}</p>
+                        <div className={`font-medium ${isErr ? "text-rustText" : "text-espresso"}`}>
+                          {info.headline}
+                        </div>
+                        <p className={`leading-relaxed break-words ${isErr ? "text-rustText" : "text-cocoa"}`}>
+                          {info.plainDetail}
+                        </p>
                         {showRawTrace && (
                           <div className="pt-1 font-mono text-[12px] text-taupe">
                             step={ev.step} / node={ev.agent} / action={ev.action} / status=

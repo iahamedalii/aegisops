@@ -38,13 +38,18 @@ function computeStageStates(
   let lastStage: StageId | null = null;
   for (const ev of trace) {
     const info = describeTraceEntry(ev);
-    lastStage = info.stageKey;
-    if (ev.status === "error" && info.stageKey === "sandbox") {
-      states[info.stageKey] = "error";
+    if (ev.status === "error") {
+      const targetStage = ev.agent === "system" && lastStage ? lastStage : info.stageKey;
+      states[targetStage] = "error";
+      lastStage = targetStage;
     } else if (ev.status === "interrupted") {
       states.review = "waiting";
-    } else if (states[info.stageKey] !== "error" || ev.status === "ok") {
-      states[info.stageKey] = "done";
+      lastStage = "review";
+    } else {
+      lastStage = info.stageKey;
+      if (states[info.stageKey] !== "error" || ev.status === "ok") {
+        states[info.stageKey] = "done";
+      }
     }
   }
 
@@ -140,6 +145,10 @@ export function WorkflowStrip({
           </span>
         ) : isStreaming ? (
           <span className="truncate text-cocoa">{liveStatus || "Working..."}</span>
+        ) : trace.some((ev) => ev.status === "error") ? (
+          <span className="truncate font-medium text-rustText">
+            Run failed — inspect Activity errors
+          </span>
         ) : hasCompleted && trace.length > 0 ? (
           <span className="truncate font-mono text-[13px] text-taupe">
             {trace.length} steps completed

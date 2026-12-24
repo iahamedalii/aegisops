@@ -79,6 +79,8 @@ export default function App() {
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const lastEventAtRef = useRef<number>(Date.now());
+  const lastLiveStatusRef = useRef<string>("");
 
   useEffect(() => {
     fetchSystemOverview()
@@ -103,18 +105,57 @@ export default function App() {
     setHasCompleted(false);
   }
 
+  function updateLiveStatus(text: string) {
+    lastLiveStatusRef.current = text;
+    setLiveStatus(text);
+  }
+
+  function recordRunError(action: string, message: string) {
+    const elapsedMs = Math.max(0, Date.now() - lastEventAtRef.current);
+    const activeStage = lastLiveStatusRef.current;
+    const contextDetail = activeStage
+      ? `${message} (interrupted during: ${activeStage})`
+      : message;
+
+    setTrace((prev) => [
+      ...prev,
+      {
+        step: (prev[prev.length - 1]?.step ?? 0) + 1,
+        agent: "system",
+        action,
+        status: "error",
+        duration_ms: elapsedMs,
+        detail: contextDetail,
+      },
+    ]);
+
+    setPlan((prev) => {
+      if (prev.length === 0) return prev;
+      let marked = false;
+      return prev.map((step) => {
+        if (!marked && (step.status === "in_progress" || step.status === "pending" || !step.status)) {
+          marked = true;
+          return { ...step, status: "failed" };
+        }
+        return step;
+      });
+    });
+  }
+
   function applyStreamEvent(ev: StreamEventPayload) {
     if (ev.event === "started") {
-      setLiveStatus("Coordinator is planning steps...");
+      lastEventAtRef.current = Date.now();
+      updateLiveStatus("Coordinator is planning steps...");
       return;
     }
 
     if (ev.event === "node_update") {
+      lastEventAtRef.current = Date.now();
       if (ev.latest_trace) {
         const entry = ev.latest_trace;
         const friendly = describeTraceEntry(entry);
         setTrace((prev) => [...prev, entry]);
-        setLiveStatus(`${friendly.actor}: ${friendly.headline}`);
+        updateLiveStatus(`${friendly.actor}: ${friendly.headline}`);
       }
       if (ev.plan && ev.plan.length > 0) setPlan(ev.plan);
       if (ev.retrieved_docs) setDocs(ev.retrieved_docs);
@@ -124,13 +165,14 @@ export default function App() {
     }
 
     if ((ev.event === "completed" || ev.event === "interrupted") && ev.data) {
+      lastEventAtRef.current = Date.now();
       const turn = ev.data;
       setPlan(turn.plan);
       setTrace(turn.agent_trace);
       setDocs(turn.retrieved_docs);
       setArtifacts(turn.code_artifacts);
       setPendingApproval(turn.pending_approval);
-      setLiveStatus("");
+      updateLiveStatus("");
 
       if (turn.status === "completed" && turn.final_response) {
         setHasCompleted(true);
@@ -160,13 +202,15 @@ export default function App() {
     }
 
     if (ev.event === "error") {
-      setLiveStatus("");
+      const errDetail = ev.detail ?? "Unexpected orchestrator failure.";
+      recordRunError("stream_error", errDetail);
+      updateLiveStatus("");
       setMessages((prev) => [
         ...prev,
         {
           id: makeId(),
           role: "system",
-          content: `Error: ${ev.detail ?? "Unexpected orchestrator failure."}`,
+          content: `Error: ${errDetail}`,
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           status: "error",
         },
@@ -190,7 +234,8 @@ export default function App() {
     ]);
     setInput("");
     setIsStreaming(true);
-    setLiveStatus("Connecting to AegisOps backend...");
+    lastEventAtRef.current = Date.now();
+    updateLiveStatus("Connecting to AegisOps backend...");
 
     try {
       await streamOrchestratorRun(
@@ -198,26 +243,29 @@ export default function App() {
         applyStreamEvent,
       );
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      recordRunError("network_error", msg);
       setMessages((prev) => [
         ...prev,
         {
           id: makeId(),
           role: "system",
-          content: `Request failed: ${err instanceof Error ? err.message : String(err)}`,
+          content: `Request failed: ${msg}`,
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           status: "error",
         },
       ]);
     } finally {
       setIsStreaming(false);
-      setLiveStatus("");
+      updateLiveStatus("");
     }
   }
 
   async function handleApprovalDecision(approved: boolean, comment: string) {
     if (isStreaming || !pendingApproval) return;
     setIsStreaming(true);
-    setLiveStatus(
+    lastEventAtRef.current = Date.now();
+    updateLiveStatus(
       approved
         ? `Applying approved "${pendingApproval.tool_name}"...`
         : `Recording rejection for "${pendingApproval.tool_name}"...`,
@@ -241,19 +289,21 @@ export default function App() {
         applyStreamEvent,
       );
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      recordRunError("approval_error", msg);
       setMessages((prev) => [
         ...prev,
         {
           id: makeId(),
           role: "system",
-          content: `Approval resume failed: ${err instanceof Error ? err.message : String(err)}`,
+          content: `Approval resume failed: ${msg}`,
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           status: "error",
         },
       ]);
     } finally {
       setIsStreaming(false);
-      setLiveStatus("");
+      updateLiveStatus("");
     }
   }
 
