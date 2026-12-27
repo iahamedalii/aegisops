@@ -7,33 +7,28 @@ AegisOps is a containerized multi-agent incident triage, codebase inspection, an
 ## Live Demo & Walkthrough
 
 * **Unedited Demo Video (Local RTX 4060 · `qwen3:8b`):** [Watch the full walkthrough on Google Drive](https://drive.google.com/file/d/1axjnmL6VNAe-bzAXBERw2LCL_q8lq_sM/view?usp=sharing)
-* **On-Demand AWS EC2 Deployment:** AegisOps is deployed and verified on an Ubuntu 24.04 LTS AWS EC2 `m7i-flex.large` instance running all 7 containers (including containerized CPU Ollama). To conserve AWS credits, the instance stays **stopped** between demos—**reach out if you'd like me to spin it up so you can test it live.**
+* **On-Demand AWS EC2 Deployment:** AegisOps is deployed and verified end-to-end on an Ubuntu 24.04 LTS AWS EC2 `m7i-flex.large` instance running all 7 containers (including containerized CPU Ollama). To avoid idle compute and EBS storage costs, the EC2 instance is **terminated** between demos—**reach out if you'd like me to spin up a fresh instance so you can test it live.**
 
 ---
 
 ## Interface & Workflow Showcase
 
-### 1. Runbook + Log Triage (`pgvector` + `pg_trgm` RRF)
-Cross-checks live service error logs against indexed postmortems and produces a cited incident report with hybrid retrieval scores.
+<table>
+  <tr>
+    <th align="center">1. Runbook + Log Triage (<code>pgvector</code> + <code>pg_trgm</code> RRF)</th>
+    <th align="center">2. Human-in-the-Loop Approval Gate (<code>apply_patch</code>)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/runbook-log-triage.png" alt="Runbook and Log Triage" width="360" />
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/hitl-approval-gate.png" alt="HITL Approval Gate" width="360" />
+    </td>
+  </tr>
+</table>
 
-![Runbook and Log Triage](docs/screenshots/runbook-log-triage.png)
-
-### 2. Isolated Docker Sandbox (`pytest`, `--network none`)
-Verifies generated Python fixes inside an ephemeral, non-root, offline container (`aegisops-sandbox:latest`) before proposing any change to disk.
-
-<p align="center">
-  <img src="docs/screenshots/docker-sandbox-proof.png" alt="Isolated Docker Sandbox Verification" width="460" />
-</p>
-
-### 3. Human-in-the-Loop Approval Gate (`apply_patch`)
-Execution automatically pauses in PostgreSQL before any write tool runs so an engineer can inspect the target file and approve or reject the patch.
-
-![HITL Approval Gate](docs/screenshots/hitl-approval-gate.png)
-
-### 4. Post-Approval Report & Markdown Export
-After approval, AegisOps applies the patch, summarizes the remediation with test proof, and enables one-click `.md` report download.
-
-![Final Approved Report](docs/screenshots/final-approved-report.png)
+*Click either screenshot to inspect full-size. The isolated Docker sandbox (`pytest`, `--network none`) run and post-approval Markdown report export are shown end-to-end in the demo video above.*
 
 ---
 
@@ -103,35 +98,140 @@ flowchart LR
 
 ---
 
-### Option B: AWS EC2 Deployment & Restart Cheat Sheet (Ubuntu 24.04 LTS)
+### Option B: Deploying on a Fresh AWS EC2 Instance (and Teardown)
 
-Tested on **`m7i-flex.large`** (2 vCPU, 8 GiB RAM, 30 GB EBS) with Security Group inbound rules allowing **TCP 80** (`0.0.0.0/0`) and **TCP 22** (your current IPv4 `/32`).
+Complete end-to-end runbook for spinning AegisOps up from scratch on a brand-new EC2 instance (reusing your existing Key Pair and Security Group), restarting a stopped instance if you choose to pause instead of terminate, and tearing everything down with zero idle AWS charges.
 
-#### First-Time Setup on a Fresh EC2 Instance
+#### 1. Launch a Fresh Ubuntu EC2 Instance (AWS Console)
+Go to **AWS Console → EC2 → Instances → Launch instances** and configure these exact settings:
+
+* **Name:** `aegisops-prod`
+* **AMI:** **Ubuntu Server 24.04 LTS (HVM), SSD Volume Type** (`64-bit (x86)`)
+* **Instance type:** **`m7i-flex.large`** *(2 vCPU, 8 GiB RAM — required so containerized Ollama plus the other 6 containers run comfortably without OOM)*
+* **Key pair (login):** Select your **existing `.pem` key pair** (for example, `aegisops.pem` — no need to create a new key)
+* **Network settings** *(click **Edit**)*:
+  * **Auto-assign public IP:** **Enable**
+  * **Firewall (security groups):** **Select existing security group** → choose your existing AegisOps Security Group
+  * Confirm the Security Group has these **2 Inbound Rules** (**EC2 → Network & Security → Security Groups → Inbound rules**):
+    | Type | Protocol | Port | Source | Purpose |
+    | :--- | :--- | :--- | :--- | :--- |
+    | **HTTP** | TCP | `80` | `0.0.0.0/0` | Serves the React UI and `/api/` reverse proxy via Nginx |
+    | **SSH** | TCP | `22` | `<YOUR_CURRENT_IPV4>/32` | SSH admin access (update this rule if your home/Wi-Fi IP rotated) |
+  * *Quick check for your current public IPv4:*
+    * **Windows PowerShell:** `(Invoke-RestMethod https://api.ipify.org)`
+    * **macOS / Linux:** `curl -s https://api.ipify.org`
+* **Configure storage:**
+  * Change root EBS volume size from the default `8 GiB` to **`30 GiB`** (`gp3`) *(needed for Docker images + Ollama model weights)*
+  * Expand **Advanced** and verify **Delete on termination** is set to **`Yes`**
+* Click **Launch instance**, wait until **Instance state** shows **`Running`** and **Status check** shows **`2/2 checks passed`**, then copy the new **Public IPv4 address** (`<NEW_PUBLIC_IP>`).
+
+#### 2. SSH In & Install Docker + Docker Compose v2
+Connect from your local terminal using the new IP (type `yes` if prompted to trust the new host fingerprint):
+
+```powershell
+# Windows PowerShell
+ssh -i "<path-to-key.pem>" ubuntu@<NEW_PUBLIC_IP>
+```
+
+```bash
+# macOS / Linux (run chmod 400 once if permissions are too open)
+chmod 400 "<path-to-key.pem>"
+ssh -i "<path-to-key.pem>" ubuntu@<NEW_PUBLIC_IP>
+```
+
+Once your prompt changes to `ubuntu@ip-...:~$`, install Docker Engine, Docker Compose v2, and Git, then enable non-root Docker access:
+
 ```bash
 sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2 git
 sudo usermod -aG docker $USER && newgrp docker
+docker --version && docker compose version && docker ps
+```
+*Verification:* Prints Docker + Compose versions and an empty `CONTAINER ID` table with no permission errors. *(If `ssh` times out before you get here, check that your Security Group port `22` rule matches your current IPv4 from Step 1.)*
 
+#### 3. Clone the Repository, Recreate `.env`, and Boot the 7-Container Stack
+
+**Fast Path (Recommended — Automated Script):**
+```bash
 git clone https://github.com/iahamedalii/aegisops.git
 cd aegisops
 chmod +x infra/scripts/deploy_ec2.sh
 ./infra/scripts/deploy_ec2.sh
 ```
-The deploy script generates a strong `POSTGRES_PASSWORD` in `.env` from `.env.prod.example`, builds `aegisops-sandbox:latest`, launches all 7 containers (including containerized Ollama), pulls `qwen3:1.7b` and `nomic-embed-text`, and ingests the sample runbooks. Access the app at `http://<EC2_PUBLIC_IPV4>`.
+What `deploy_ec2.sh` executes automatically:
+1. Creates `.env` from `.env.prod.example` (which already sets `OLLAMA_EMBED_TIMEOUT_SECONDS=120.0`) and generates a strong random `POSTGRES_PASSWORD`.
+2. Builds the offline execution sandbox image (`aegisops-sandbox:latest`).
+3. Builds and starts all 7 production containers via `docker compose -f docker-compose.prod.yml up -d --build`.
+4. Pulls `qwen3:1.7b` and `nomic-embed-text` into the `aegisops-ollama` container.
+5. Ingests the built-in runbooks into PostgreSQL (`pgvector` + `pg_trgm`).
 
-#### Restarting & Updating a Stopped EC2 Instance Later
-1. Start the instance in **AWS Console → EC2 → Instances** and copy its new **Public IPv4 address**.
-2. If your local IPv4 changed, update the Security Group **SSH (port 22)** inbound rule to `<YOUR_IPV4>/32` *(grab it on Windows PowerShell with `(Invoke-RestMethod https://api.ipify.org)`)*.
-3. SSH in, pull the latest commits, and rebuild changed services (keeps Postgres data and pulled Ollama models intact):
+<details>
+<summary><strong>Manual Step-by-Step Equivalent (if you prefer running each command yourself)</strong></summary>
+
+```bash
+git clone https://github.com/iahamedalii/aegisops.git
+cd aegisops
+
+# 1. Create .env from the production template and replace the placeholder password
+cp .env.prod.example .env
+sed -i "s/REPLACE_WITH_STRONG_PASSWORD/$(openssl rand -hex 24)/" .env
+
+# 2. Build the hardened offline Docker sandbox image
+docker build -t aegisops-sandbox:latest ./sandbox
+
+# 3. Build and start all 7 production containers
+docker compose -f docker-compose.prod.yml up -d --build
+
+# 4. Pull the CPU-friendly chat/coding and embedding models into containerized Ollama
+docker exec aegisops-ollama ollama pull qwen3:1.7b
+docker exec aegisops-ollama ollama pull nomic-embed-text
+
+# 5. Ingest the sample runbooks into pgvector + pg_trgm
+docker exec aegisops-rag-mcp python scripts/ingest_runbooks.py
+```
+
+</details>
+
+#### 4. Configuration & IP Check (Do Any Files Need `<NEW_PUBLIC_IP>` Updated?)
+**No — zero files or `.env` variables need `<NEW_PUBLIC_IP>` updated before building:**
+* **`frontend/nginx.conf`:** Listens on port `80` with `server_name _;` and proxies `/api/` and `/health` internally to `http://backend:8000` over the Docker network.
+* **React Frontend:** Uses relative `/api/...` paths on the same origin, so there is no hardcoded backend IP and no frontend rebuild required when your EC2 IP changes.
+* **`.env` (`CORS_ORIGINS`):** Defaults to `http://localhost,http://127.0.0.1` because Nginx serves both the UI and API from the exact same origin (`http://<NEW_PUBLIC_IP>`), which does not trigger browser CORS checks. *(Only append `,http://<NEW_PUBLIC_IP>` to `CORS_ORIGINS` and run `docker compose -f docker-compose.prod.yml up -d backend` if you ever call the API cross-origin from another host.)*
+* **`.env.prod.example`:** Already sets `OLLAMA_EMBED_TIMEOUT_SECONDS=120.0` so `rag-mcp-server` passes Pydantic validation on first boot.
+
+#### 5. Verify the Live Deployment
+Run these two checks on the EC2 host:
+```bash
+docker compose -f docker-compose.prod.yml ps
+curl -sS http://localhost/api/v1/system/overview
+```
+*Verification:* All **7 containers** (`aegisops-frontend`, `aegisops-backend`, `aegisops-rag-mcp`, `aegisops-ops-mcp`, `aegisops-postgres`, `aegisops-redis`, `aegisops-ollama`) show `Up ... (healthy)`, and the JSON overview shows `"postgres": {"status": "ok"}` and 10 MCP tools.
+
+Open **`http://<NEW_PUBLIC_IP>`** in your browser *(use `http://`, not `https://`)* and confirm the top-right status bar reads **`qwen3:1.7b / pgvector ready / 10 MCP tools`**. Reset the sample demo bug anytime between runs with:
+```bash
+git checkout -- workspace/
+```
+
+#### 6. Restarting & Updating a Stopped EC2 Instance (If Paused Instead of Terminated)
+If you stopped the instance instead of terminating it (keeping your EBS volume, Docker images, Postgres data, and pulled Ollama models intact):
+1. Start the instance in **AWS Console → EC2 → Instances** and copy its newly assigned **Public IPv4 address** (`<NEW_PUBLIC_IP>`).
+2. If your local IPv4 changed, update the Security Group **SSH (port 22)** inbound rule to `<YOUR_CURRENT_IPV4>/32` *(Windows PowerShell: `(Invoke-RestMethod https://api.ipify.org)`)*.
+3. SSH in, pull the latest commits, and rebuild changed services:
    ```bash
-   ssh -i "path/to/aegisops.pem" ubuntu@<EC2_PUBLIC_IPV4>
+   ssh -i "<path-to-key.pem>" ubuntu@<NEW_PUBLIC_IP>
    cd ~/aegisops
    git pull
    docker compose -f docker-compose.prod.yml up -d --build
    docker compose -f docker-compose.prod.yml ps
    ```
 4. Reset the sample demo bug anytime with `git checkout -- workspace/`.
-5. When finished, **Stop** (do not Terminate) the instance in the EC2 console to pause compute charges while preserving your volumes and models.
+
+#### 7. Clean Teardown (Zero Idle Billing Checklist)
+When you are done demoing and want to stop **both** EC2 compute and idle EBS storage billing:
+1. **Terminate the instance:** Go to **AWS Console → EC2 → Instances** → select `aegisops-prod` → **Instance state → Terminate (delete) instance** → confirm, and wait until **Instance state** reads **`Terminated`**.
+2. **Confirm 0 unattached EBS volumes:** Go to **EC2 → Elastic Block Store → Volumes** → verify no volume remains in **`Available`** (unattached) state. If any leftover volume appears, select it → **Actions → Delete volume**.
+3. **Confirm 0 unassociated Elastic IPs:** Go to **EC2 → Network & Security → Elastic IPs** → verify no unassociated Elastic IP remains allocated (AWS bills hourly for idle EIPs).
+4. **Confirm 0 stray snapshots (optional):** Go to **EC2 → Elastic Block Store → Snapshots** → verify no unused manual snapshots are left behind.
+5. **Keep your Key Pair and Security Group:** Leave both in place—they are free and let you relaunch in minutes from Step 1.
 
 ---
 
