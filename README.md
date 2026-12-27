@@ -58,183 +58,6 @@ flowchart LR
 
 ---
 
-## Quick Start (Run AegisOps Out of the Box)
-
-### Option A: Local Setup (Docker Desktop + Host Ollama — Recommended)
-
-**Prerequisites:** Docker Desktop (with Compose v2) and [Ollama](https://ollama.com/) installed locally.
-
-1. **Clone the repository and pull the local models:**
-   ```bash
-   git clone https://github.com/iahamedalii/aegisops.git
-   cd aegisops
-   ollama pull qwen3:8b
-   ollama pull nomic-embed-text
-   ```
-
-2. **Create `.env` and build the offline sandbox image:**
-   ```bash
-   cp .env.example .env
-   docker build -t aegisops-sandbox:latest ./sandbox
-   ```
-   *(Edit `POSTGRES_PASSWORD` in `.env` if needed.)*
-
-3. **Start the full stack and ingest the sample runbooks:**
-   ```bash
-   docker compose up -d --build
-   docker exec aegisops-rag-mcp python scripts/ingest_runbooks.py
-   ```
-
-4. **Pre-warm the model in VRAM (optional, avoids first-turn cold start) and open the UI:**
-   ```bash
-   ollama run qwen3:8b "Reply with OK."
-   ```
-   Open **`http://localhost:5173`** in your browser. Wait for the top-right status bar to show `qwen3:8b / pgvector ready / 10 MCP tools`, then click any of the built-in demo scenarios (**Checkout 502 Triage**, **Fix Retry Storm Bug**, or **Postgres Pool Exhaustion**).
-
-5. **Reset the built-in sample workspace after approving a patch:**
-   ```bash
-   git checkout -- workspace/
-   ```
-
----
-
-### Option B: Deploying on a Fresh AWS EC2 Instance (and Teardown)
-
-Complete end-to-end runbook for spinning AegisOps up from scratch on a brand-new EC2 instance (reusing your existing Key Pair and Security Group), restarting a stopped instance if you choose to pause instead of terminate, and tearing everything down with zero idle AWS charges.
-
-#### 1. Launch a Fresh Ubuntu EC2 Instance (AWS Console)
-Go to **AWS Console → EC2 → Instances → Launch instances** and configure these exact settings:
-
-* **Name:** `aegisops-prod`
-* **AMI:** **Ubuntu Server 24.04 LTS (HVM), SSD Volume Type** (`64-bit (x86)`)
-* **Instance type:** **`m7i-flex.large`** *(2 vCPU, 8 GiB RAM — required so containerized Ollama plus the other 6 containers run comfortably without OOM)*
-* **Key pair (login):** Select your **existing `.pem` key pair** (for example, `aegisops.pem` — no need to create a new key)
-* **Network settings** *(click **Edit**)*:
-  * **Auto-assign public IP:** **Enable**
-  * **Firewall (security groups):** **Select existing security group** → choose your existing AegisOps Security Group
-  * Confirm the Security Group has these **2 Inbound Rules** (**EC2 → Network & Security → Security Groups → Inbound rules**):
-    | Type | Protocol | Port | Source | Purpose |
-    | :--- | :--- | :--- | :--- | :--- |
-    | **HTTP** | TCP | `80` | `0.0.0.0/0` | Serves the React UI and `/api/` reverse proxy via Nginx |
-    | **SSH** | TCP | `22` | `<YOUR_CURRENT_IPV4>/32` | SSH admin access (update this rule if your home/Wi-Fi IP rotated) |
-  * *Quick check for your current public IPv4:*
-    * **Windows PowerShell:** `(Invoke-RestMethod https://api.ipify.org)`
-    * **macOS / Linux:** `curl -s https://api.ipify.org`
-* **Configure storage:**
-  * Change root EBS volume size from the default `8 GiB` to **`30 GiB`** (`gp3`) *(needed for Docker images + Ollama model weights)*
-  * Expand **Advanced** and verify **Delete on termination** is set to **`Yes`**
-* Click **Launch instance**, wait until **Instance state** shows **`Running`** and **Status check** shows **`2/2 checks passed`**, then copy the new **Public IPv4 address** (`<NEW_PUBLIC_IP>`).
-
-#### 2. SSH In & Install Docker + Docker Compose v2
-Connect from your local terminal using the new IP (type `yes` if prompted to trust the new host fingerprint):
-
-```powershell
-# Windows PowerShell
-ssh -i "<path-to-key.pem>" ubuntu@<NEW_PUBLIC_IP>
-```
-
-```bash
-# macOS / Linux (run chmod 400 once if permissions are too open)
-chmod 400 "<path-to-key.pem>"
-ssh -i "<path-to-key.pem>" ubuntu@<NEW_PUBLIC_IP>
-```
-
-Once your prompt changes to `ubuntu@ip-...:~$`, install Docker Engine, Docker Compose v2, and Git, then enable non-root Docker access:
-
-```bash
-sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2 git
-sudo usermod -aG docker $USER && newgrp docker
-docker --version && docker compose version && docker ps
-```
-*Verification:* Prints Docker + Compose versions and an empty `CONTAINER ID` table with no permission errors. *(If `ssh` times out before you get here, check that your Security Group port `22` rule matches your current IPv4 from Step 1.)*
-
-#### 3. Clone the Repository, Recreate `.env`, and Boot the 7-Container Stack
-
-**Fast Path (Recommended — Automated Script):**
-```bash
-git clone https://github.com/iahamedalii/aegisops.git
-cd aegisops
-chmod +x infra/scripts/deploy_ec2.sh
-./infra/scripts/deploy_ec2.sh
-```
-What `deploy_ec2.sh` executes automatically:
-1. Creates `.env` from `.env.prod.example` (which already sets `OLLAMA_EMBED_TIMEOUT_SECONDS=120.0`) and generates a strong random `POSTGRES_PASSWORD`.
-2. Builds the offline execution sandbox image (`aegisops-sandbox:latest`).
-3. Builds and starts all 7 production containers via `docker compose -f docker-compose.prod.yml up -d --build`.
-4. Pulls `qwen3:1.7b` and `nomic-embed-text` into the `aegisops-ollama` container.
-5. Ingests the built-in runbooks into PostgreSQL (`pgvector` + `pg_trgm`).
-
-<details>
-<summary><strong>Manual Step-by-Step Equivalent (if you prefer running each command yourself)</strong></summary>
-
-```bash
-git clone https://github.com/iahamedalii/aegisops.git
-cd aegisops
-
-# 1. Create .env from the production template and replace the placeholder password
-cp .env.prod.example .env
-sed -i "s/REPLACE_WITH_STRONG_PASSWORD/$(openssl rand -hex 24)/" .env
-
-# 2. Build the hardened offline Docker sandbox image
-docker build -t aegisops-sandbox:latest ./sandbox
-
-# 3. Build and start all 7 production containers
-docker compose -f docker-compose.prod.yml up -d --build
-
-# 4. Pull the CPU-friendly chat/coding and embedding models into containerized Ollama
-docker exec aegisops-ollama ollama pull qwen3:1.7b
-docker exec aegisops-ollama ollama pull nomic-embed-text
-
-# 5. Ingest the sample runbooks into pgvector + pg_trgm
-docker exec aegisops-rag-mcp python scripts/ingest_runbooks.py
-```
-
-</details>
-
-#### 4. Configuration & IP Check (Do Any Files Need `<NEW_PUBLIC_IP>` Updated?)
-**No — zero files or `.env` variables need `<NEW_PUBLIC_IP>` updated before building:**
-* **`frontend/nginx.conf`:** Listens on port `80` with `server_name _;` and proxies `/api/` and `/health` internally to `http://backend:8000` over the Docker network.
-* **React Frontend:** Uses relative `/api/...` paths on the same origin, so there is no hardcoded backend IP and no frontend rebuild required when your EC2 IP changes.
-* **`.env` (`CORS_ORIGINS`):** Defaults to `http://localhost,http://127.0.0.1` because Nginx serves both the UI and API from the exact same origin (`http://<NEW_PUBLIC_IP>`), which does not trigger browser CORS checks. *(Only append `,http://<NEW_PUBLIC_IP>` to `CORS_ORIGINS` and run `docker compose -f docker-compose.prod.yml up -d backend` if you ever call the API cross-origin from another host.)*
-* **`.env.prod.example`:** Already sets `OLLAMA_EMBED_TIMEOUT_SECONDS=120.0` so `rag-mcp-server` passes Pydantic validation on first boot.
-
-#### 5. Verify the Live Deployment
-Run these two checks on the EC2 host:
-```bash
-docker compose -f docker-compose.prod.yml ps
-curl -sS http://localhost/api/v1/system/overview
-```
-*Verification:* All **7 containers** (`aegisops-frontend`, `aegisops-backend`, `aegisops-rag-mcp`, `aegisops-ops-mcp`, `aegisops-postgres`, `aegisops-redis`, `aegisops-ollama`) show `Up ... (healthy)`, and the JSON overview shows `"postgres": {"status": "ok"}` and 10 MCP tools.
-
-Open **`http://<NEW_PUBLIC_IP>`** in your browser *(use `http://`, not `https://`)* and confirm the top-right status bar reads **`qwen3:1.7b / pgvector ready / 10 MCP tools`**. Reset the sample demo bug anytime between runs with:
-```bash
-git checkout -- workspace/
-```
-
-#### 6. Restarting & Updating a Stopped EC2 Instance (If Paused Instead of Terminated)
-If you stopped the instance instead of terminating it (keeping your EBS volume, Docker images, Postgres data, and pulled Ollama models intact):
-1. Start the instance in **AWS Console → EC2 → Instances** and copy its newly assigned **Public IPv4 address** (`<NEW_PUBLIC_IP>`).
-2. If your local IPv4 changed, update the Security Group **SSH (port 22)** inbound rule to `<YOUR_CURRENT_IPV4>/32` *(Windows PowerShell: `(Invoke-RestMethod https://api.ipify.org)`)*.
-3. SSH in, pull the latest commits, and rebuild changed services:
-   ```bash
-   ssh -i "<path-to-key.pem>" ubuntu@<NEW_PUBLIC_IP>
-   cd ~/aegisops
-   git pull
-   docker compose -f docker-compose.prod.yml up -d --build
-   docker compose -f docker-compose.prod.yml ps
-   ```
-4. Reset the sample demo bug anytime with `git checkout -- workspace/`.
-
-#### 7. Clean Teardown (Zero Idle Billing Checklist)
-When you are done demoing and want to stop **both** EC2 compute and idle EBS storage billing:
-1. **Terminate the instance:** Go to **AWS Console → EC2 → Instances** → select `aegisops-prod` → **Instance state → Terminate (delete) instance** → confirm, and wait until **Instance state** reads **`Terminated`**.
-2. **Confirm 0 unattached EBS volumes:** Go to **EC2 → Elastic Block Store → Volumes** → verify no volume remains in **`Available`** (unattached) state. If any leftover volume appears, select it → **Actions → Delete volume**.
-3. **Confirm 0 unassociated Elastic IPs:** Go to **EC2 → Network & Security → Elastic IPs** → verify no unassociated Elastic IP remains allocated (AWS bills hourly for idle EIPs).
-4. **Confirm 0 stray snapshots (optional):** Go to **EC2 → Elastic Block Store → Snapshots** → verify no unused manual snapshots are left behind.
-5. **Keep your Key Pair and Security Group:** Leave both in place—they are free and let you relaunch in minutes from Step 1.
-
----
-
 ## Connect Another Project (External Repository)
 
 Out of the box, AegisOps inspects its own built-in sample app (`aegisops/workspace/`). You can also point AegisOps at **any other local project on your machine** (a separate repository—not the `aegisops` folder itself) without changing any code.
@@ -286,6 +109,111 @@ docker compose up -d ops-mcp-server rag-mcp-server
   * **Single-file / targeted Python bug fixes** verified with `pytest` inside the offline Docker sandbox (`aegisops-sandbox:latest`) and applied only after your explicit **Approve & Apply** review.
 * **Intentionally out of scope:**
   * Multi-file architectural refactors or fixes requiring external internet access or custom non-Python build toolchains inside the sandbox (the sandbox runs with `--network none` by design).
+
+---
+
+## Quick Start (Run AegisOps Out of the Box)
+
+### Option A: Local Setup (Docker Desktop + Host Ollama — Recommended)
+
+**Prerequisites:** Docker Desktop (with Compose v2) and [Ollama](https://ollama.com/) installed locally.
+
+1. **Clone the repository and pull the local models:**
+   ```bash
+   git clone https://github.com/iahamedalii/aegisops.git
+   cd aegisops
+   ollama pull qwen3:8b
+   ollama pull nomic-embed-text
+   ```
+
+2. **Create `.env` and build the offline sandbox image:**
+   ```bash
+   cp .env.example .env
+   docker build -t aegisops-sandbox:latest ./sandbox
+   ```
+   *(Edit `POSTGRES_PASSWORD` in `.env` if needed.)*
+
+3. **Start the full stack and ingest the sample runbooks:**
+   ```bash
+   docker compose up -d --build
+   docker exec aegisops-rag-mcp python scripts/ingest_runbooks.py
+   ```
+
+4. **Pre-warm the model in VRAM (optional, avoids first-turn cold start) and open the UI:**
+   ```bash
+   ollama run qwen3:8b "Reply with OK."
+   ```
+   Open **`http://localhost:5173`** in your browser. Wait for the top-right status bar to show `qwen3:8b / pgvector ready / 10 MCP tools`, then click any of the built-in demo scenarios (**Checkout 502 Triage**, **Fix Retry Storm Bug**, or **Postgres Pool Exhaustion**).
+
+5. **Reset the built-in sample workspace after approving a patch:**
+   ```bash
+   git checkout -- workspace/
+   ```
+
+---
+
+### Option B: Deploying on a Fresh AWS EC2 Instance
+
+#### 1. Launch a Fresh Ubuntu EC2 Instance
+In **AWS Console → EC2 → Instances → Launch instances**:
+* **AMI:** Ubuntu Server 24.04 LTS (`64-bit x86`)
+* **Instance type:** `m7i-flex.large` *(2 vCPU, 8 GiB RAM)*
+* **Key pair:** Select your existing `.pem` key pair
+* **Network settings:** Enable **Auto-assign public IP** and select your existing Security Group with inbound rules for **HTTP (TCP `80`, `0.0.0.0/0`)** and **SSH (TCP `22`, `<YOUR_CURRENT_IPV4>/32`)** *(check your IPv4 on Windows PowerShell with `(Invoke-RestMethod https://api.ipify.org)`)*
+* **Storage:** `30 GiB` `gp3` with **Delete on termination** enabled
+* Launch the instance and copy the new **Public IPv4 address** (`<NEW_PUBLIC_IP>`).
+
+#### 2. SSH In & Install Docker
+Connect to the new instance using your `.pem` key pair (type `yes` when prompted to trust the host fingerprint):
+```bash
+ssh -i "<path-to-key.pem>" ubuntu@<NEW_PUBLIC_IP>
+```
+
+Once connected, install Docker Engine, Docker Compose v2, and Git, then add your user to the `docker` group so you can run Docker commands without `sudo`:
+```bash
+sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2 git
+sudo usermod -aG docker $USER && newgrp docker
+```
+
+#### 3. Clone & Deploy
+Clone the repository and run the automated deployment script. It generates `.env` from `.env.prod.example` with a random Postgres password, builds the offline sandbox image, starts all 7 production containers, pulls `qwen3:1.7b` and `nomic-embed-text` into Ollama, and ingests the sample runbooks:
+```bash
+git clone https://github.com/iahamedalii/aegisops.git
+cd aegisops
+chmod +x infra/scripts/deploy_ec2.sh
+./infra/scripts/deploy_ec2.sh
+```
+*No `.env`, Nginx, or frontend files need `<NEW_PUBLIC_IP>` updated—Nginx proxies the UI and `/api/` on the same origin.*
+
+#### 4. Verify & Open the App
+Confirm all 7 containers are running and healthy:
+```bash
+docker compose -f docker-compose.prod.yml ps
+```
+
+Open **`http://<NEW_PUBLIC_IP>`** in your browser *(use `http://`, not `https://`)* and verify the top-right status bar shows `qwen3:1.7b / pgvector ready / 10 MCP tools`.
+
+Reset the built-in sample workspace anytime between runs:
+```bash
+git checkout -- workspace/
+```
+
+---
+
+### Option C: Restarting & Updating a Stopped EC2 Instance
+
+If you stopped an existing EC2 instance instead of terminating it (preserving your Docker images, Postgres data, and pulled Ollama models):
+
+1. Start the instance in **AWS Console → EC2 → Instances**, copy its newly assigned `<NEW_PUBLIC_IP>`, and update Security Group port `22` if your local IPv4 changed.
+2. SSH in, pull the latest commits, and rebuild any updated services:
+   ```bash
+   ssh -i "<path-to-key.pem>" ubuntu@<NEW_PUBLIC_IP>
+   cd ~/aegisops
+   git pull
+   docker compose -f docker-compose.prod.yml up -d --build
+   docker compose -f docker-compose.prod.yml ps
+   ```
+3. Reset the built-in sample workspace anytime with `git checkout -- workspace/`.
 
 ---
 
